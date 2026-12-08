@@ -117,13 +117,64 @@ class LinkedInClient:
         except httpx.HTTPStatusError:
             return {"connections": 0}
 
-    def send_message(self, recipient_urn: str, text: str) -> dict:
-        """Send a LinkedIn message to a user."""
+    def send_message(self, recipient_urn: str, text: str, organization_id: str = "") -> dict:
+        """Send a LinkedIn message to a user.
+
+        Uses the modern Voyager RESTli endpoint for messaging.
+        For organization (page) messaging, set organization_id to the org ID
+        (e.g. "125564340" for Online Everywhere). The mailboxUrn will be
+        resolved from the session cookies.
+
+        Recipient URN should be a member URN like "urn:li:member:437221665".
+        """
+        import uuid, os, json
+        from urllib.parse import quote as urlquote
+
+        # Resolve mailbox URN: org page or member
+        cookies = json.load(open(os.path.expanduser('~/.social-agent/linkedin_cookies.json')))
+        li_at = [c['value'] for c in cookies['cookies'] if c['name'] == 'li_at'][0]
+        js = [c['value'] for c in cookies['cookies'] if c['name'] == 'JSESSIONID'][0]
+        csrf = js.strip('"')
+        ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+        # Determine mailbox URN: org page uses fsd_organization, member uses fsd_profile
+        org_id = os.getenv("LINKEDIN_ORG_ID", "437221665")  # default: Devon's member ID
+        if organization_id:
+            org_id = organization_id
+        mb_raw = f'urn:li:fsd_organization:{org_id}' if organization_id else f'urn:li:fsd_profile:{org_id}'
+        mb = urlquote(mb_raw, safe='')  # only encodes : to %3A, leaves () etc raw
+
+        # Build sendFirstMessageToRecipientsAPI payload
+        origin_token = str(uuid.uuid4())
+        # 16 raw bytes tracking ID in latin-1 (per LinkedIn SDK spec)
+        tracking_id = uuid.uuid4().bytes[:16].decode('latin-1')
         body = {
-            "recipients": [recipient_urn],
-            "body": text,
+            "message": {
+                "body": {"attributes": [], "text": text},
+                "subject": "",
+                "originToken": origin_token,
+                "renderContentUnions": [],
+            },
+            "mailboxUrn": mb,
+            "trackingId": tracking_id,
+            "dedupeByClientGeneratedToken": False,
+            "hostRecipientUrns": [recipient_urn],
         }
-        return self._post("/messaging/conversations", body)
+
+        # POST to the dash RESTli createMessage endpoint
+        url = "https://www.linkedin.com/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage"
+        post_headers = {
+            'User-Agent': ua,
+            'csrf-token': csrf,
+            'x-restli-protocol-version': '2.0.0',
+            'x-li-lang': 'en_US',
+            'Cookie': f'li_at={li_at}; JSESSIONID={js}',
+            'Accept': 'application/vnd.linkedin.normalized+json+2.1',
+        }
+        import httpx
+        r = httpx.post(url, json=body, headers=post_headers, timeout=30)
+        r.raise_for_status()
+        return r.json()
 
     def list_organizations(self) -> list[dict]:
         """Return organizations the user can post as."""
