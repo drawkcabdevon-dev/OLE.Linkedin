@@ -125,28 +125,49 @@ class LinkedInClient:
         (e.g. "125564340" for Online Everywhere). The mailboxUrn will be
         resolved from the session cookies.
 
-        Recipient URN should be a member URN like "urn:li:member:437221665".
+        Recipient URN must be a member URN different from the sender's own
+        member URN (self-messaging is blocked by LinkedIn).
+
+        Returns a dict with status and either data or error information.
         """
-        import uuid, os, json
+        import uuid, os, json, time
         from urllib.parse import quote as urlquote
 
-        # Resolve mailbox URN: org page or member
-        cookies = json.load(open(os.path.expanduser('~/.social-agent/linkedin_cookies.json')))
+        # --- Cookie load & freshness check ---
+        cookies_path = os.path.expanduser('~/.social-agent/linkedin_cookies.json')
+        try:
+            cookies = json.load(open(cookies_path))
+        except FileNotFoundError:
+            return {"status": "error", "detail": f"Cookie file not found: {cookies_path}"}
+        except json.JSONDecodeError as e:
+            return {"status": "error", "detail": f"Invalid JSON in cookies file: {e}"}
+
+        # Check cookie age (simple: warn if file modified > 7 days ago)
+        try:
+            mtime = os.path.getmtime(cookies_path)
+            age_days = (time.time() - mtime) / 86400
+            if age_days > 7:
+                import logging
+                logger = logging.getLogger("linkedin-mcp")
+                logger.warning(f"Cookies are {age_days:.1f} days old — may cause 401/403 errors")
+        except OSError:
+            pass
+
         li_at = [c['value'] for c in cookies['cookies'] if c['name'] == 'li_at'][0]
         js = [c['value'] for c in cookies['cookies'] if c['name'] == 'JSESSIONID'][0]
         csrf = js.strip('"')
         ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
-        # Determine mailbox URN: org page uses fsd_organization, member uses fsd_profile
-        org_id = os.getenv("LINKEDIN_ORG_ID", "437221665")  # default: Devon's member ID
+        # --- Resolve mailbox URN: org page or member ---
+        org_id = os.getenv("LINKEDIN_ORG_ID", "437221665")
         if organization_id:
             org_id = organization_id
-        mb_raw = f'urn:li:fsd_organization:{org_id}' if organization_id else f'urn:li:fsd_profile:{org_id}'
-        mb = urlquote(mb_raw, safe='')  # only encodes : to %3A, leaves () etc raw
+        is_org = bool(organization_id)
+        mb_raw = f'urn:li:fsd_organization:{org_id}' if is_org else f'urn:li:fsd_profile:{org_id}'
+        mb = urlquote(mb_raw, safe='')  # only %3A for colons; () , left raw per LinkedIn SDK
 
-        # Build sendFirstMessageToRecipientsAPI payload
+        # --- Build sendFirstMessageToRecipientsAPI payload ---
         origin_token = str(uuid.uuid4())
-        # 16 raw bytes tracking ID in latin-1 (per LinkedIn SDK spec)
         tracking_id = uuid.uuid4().bytes[:16].decode('latin-1')
         body = {
             "message": {
@@ -161,7 +182,7 @@ class LinkedInClient:
             "hostRecipientUrns": [recipient_urn],
         }
 
-        # POST to the dash RESTli createMessage endpoint
+        # --- POST to Voyager dash RESTli endpoint ---
         url = "https://www.linkedin.com/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage"
         post_headers = {
             'User-Agent': ua,
@@ -171,10 +192,30 @@ class LinkedInClient:
             'Cookie': f'li_at={li_at}; JSESSIONID={js}',
             'Accept': 'application/vnd.linkedin.normalized+json+2.1',
         }
-        import httpx
+
+        # Differentiate import httpx (already imported at module level)
         r = httpx.post(url, json=body, headers=post_headers, timeout=30)
-        r.raise_for_status()
-        return r.json()
+
+        # --- Error-differentiated response ---
+        status = r.status_code
+        raw = r.text[:300]
+
+        if status == 200:
+            return {"status": "sent", "data": r.json(), "mailboxUrn": mb, "recipient": recipient_urn}
+        elif status == 400:
+            # Structurally 400: usually self-recipient block or bad URN encoding
+            # (our tests show 400 when recipient = sender's own member URN)
+            return {"status": "blocked_400", "detail": f"LinkedIn structural block (likely self-messaging or invalid URN). Raw: {raw}"}
+        elif status == 403:
+            return {"status": "blocked_403", "detail": f"LinkedIn access denied (403). Check cookies, org membership, or that recipient is not self."}
+        elif status == 429:
+            # Rate limited — include Retry-After if provided
+            retry_after = r.headers.get('Retry-After')
+            return {"status": "rate_limited_429", "detail": f"Rate limited. Retry-After={retry_after}. Body: {raw}"}
+        elif status == 500:
+            return {"status": "server_500", "detail": f"LinkedIn server error (500). Body: {raw}"}
+        else:
+            return {"status": f"http_{status}", "detail": f"Unexpected HTTP {status}. Body: {raw}"}
 
     def list_organizations(self) -> list[dict]:
         """Return organizations the user can post as."""
