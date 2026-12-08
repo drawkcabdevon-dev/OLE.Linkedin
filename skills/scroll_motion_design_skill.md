@@ -22,6 +22,20 @@ Motion and animation patterns for OnLineEverywhere site work, taken from the wal
 - The four v3 graphics are used AS motion graphics, animated in place on the page: funnel fill, plane glide, shield glow and data flow, journey path draw.
 - Motion is done on the page with CSS, JS or Lottie. Never video: video generation is not available for this account in this country or region (lasting restriction, 403 — do not retry or route around it).
 
+## Motion rules borrowed from the combined skill (ole-web-design)
+
+Full detail lives in `ole-web-design/SKILL.md`; these are the numbers this file now uses:
+
+- Decide first: animate only with a named function (feedback, causality, orientation, changed value, signs of life). Never animate keyboard-initiated actions, or anything seen 100+ times a day.
+- Easing: entering ease-out, moving/morphing ease-in-out, hover/colour ease, constant motion linear. Never ease-in. Curves: `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`, `--ease-in-out: cubic-bezier(0.77, 0, 0.175, 1)`.
+- Durations: press feedback 100–160 ms, tooltips 125–200 ms, dropdowns 150–250 ms, modals 200–500 ms; UI animation under 300 ms; exits faster than entrances.
+- Never `transition: all` — name the exact properties. Animate only `transform` and `opacity` for repeated motion. Never start from `scale(0)` — start at `scale(0.95)` with opacity.
+- Press feedback: every control answers on pointer/touch-down (button compresses ~0.97 and springs back) before the result arrives. Popovers scale in from their trigger; modals stay centred. Stagger entrances 30–80 ms between items, capped, never blocking interaction.
+- Named techniques: sticky scroll stories (pin a preview beside steps, one active step, collapse to in-flow on small screens); viewport reveals (content readable first, trigger once, skip under reduced motion); SVG path drawing (complete static stroke as default, `pathLength` normalised, explanation in HTML) — this is the journey-path draw.
+- Performance: CSS animation for predetermined motion (off main thread), JS only where interaction demands it; never drive motion from scroll events — use Scroll/View Timelines or IntersectionObserver; pause when offscreen or the document is hidden; measure once, then animate via transform/opacity.
+- Reduced motion: keep opacity/colour transitions that aid comprehension, remove movement/position animation; feedback and state never disappear. Gate hover behind `@media (hover: hover) and (pointer: fine)`.
+- Featured Insights thumbnails: animation lives INSIDE the graphic (slow zoom/drift), never an overlay on top.
+
 ## Layout that carries the motion
 
 - One idea per screen. Sections alternate text and visual, sides swapping each time.
