@@ -10,7 +10,7 @@ AI-powered social media management agent for **Online Everywhere** (onlineeveryw
 - **Content Memory** — Saved preferences (tone, length, style) persist across sessions and influence all drafts
 - **Trends Integration** — Google Trends + Gemini for data-driven topic selection
 - **Competitor Mirroring** — Analyze competitor posts, create counter-content
-- **Image Generation** — NVIDIA NIM (Stable Diffusion → FLUX.1-dev, free tier) with Gemini / Stitch / Pollinations fallback; preview images in chat before posting
+- **Image Generation** — NVIDIA NIM (Stable Diffusion → FLUX.1-dev, free tier) with Gemini / Stitch fallback; preview images in chat before posting
 - **Premium Reference System** — Save liked photos as style references for future drafts
 - **Lead Tracking** — SQLite-based CRM for LinkedIn outreach
 - **Calendar Management** — Planned content calendar with topic rotation
