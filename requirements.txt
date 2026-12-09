@@ -3,7 +3,7 @@ mcp>=1.0.0,<2.0.0
 httpx>=0.27.0
 python-dotenv>=1.0.0
 
-# Image generation (Pollinations.ai)
+# Image generation
 Pillow>=10.0.0
 
 # Optional: OCR gate that rejects renders containing stray lettering.

@@ -438,9 +438,9 @@ def generate_daily_ideas(count: int = 3) -> list[dict]:
 
 def generate_image_for_post(topic: str) -> str | None:
     """Generate a social graphic and return the path, or None.
-    Tries: NVIDIA NIM (Stable Diffusion → FLUX.1-dev) → Gemini → Stitch → Pollinations.
+    Tries: NVIDIA NIM (Stable Diffusion → FLUX.1-dev) → Gemini → Stitch.
     The prompt is authored from the post's intent (not a fixed brand template)."""
-    # 1. NVIDIA NIM (Stable Diffusion → FLUX.1-dev) → Gemini → Stitch → Pollinations
+    # 1. NVIDIA NIM (Stable Diffusion → FLUX.1-dev) → Gemini → Stitch
     try:
         from image_server import build_image_prompt, render_image
 

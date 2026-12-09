@@ -4,7 +4,6 @@ Generates social media graphics using:
   1. NVIDIA NIM (default, free tier) — Stable Diffusion first, then FLUX.1-dev
   2. Gemini 3.1 Flash Image (~$0.067/image)
   3. Google Stitch (if STITCH_API_KEY is set) — UI design generation
-  4. Pollinations.ai (free, no key required) — fallback
 
 Usage:
   python image_server.py
@@ -17,7 +16,6 @@ import random
 import time
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
 
 from dotenv import load_dotenv
 import httpx
@@ -75,8 +73,6 @@ NVIDIA_SAMPLING = {
 # is a failed render and gets retried with a fresh seed.
 MIN_IMAGE_STDDEV = 2.5
 NVIDIA_RENDER_ATTEMPTS = 5
-
-POLLINATIONS_BASE = "https://image.pollinations.ai/prompt"
 
 BRAND_COLORS = {
     "primary": "#4285F4",
@@ -560,7 +556,7 @@ def render_image(
 ) -> dict:
     """Render a prompt through the full provider chain.
 
-    Order: NVIDIA (Stable Diffusion → FLUX.1-dev) → Gemini → Stitch → Pollinations.
+    Order: NVIDIA (Stable Diffusion → FLUX.1-dev) → Gemini → Stitch.
 
     Returns a dict with status/output_path on success, or status=error/detail.
     """
@@ -623,8 +619,10 @@ def render_image(
                 "provider": "stitch",
             }
 
-    # 4. Pollinations (free, always works)
-    return json.loads(generate_image(prompt, width, height, model="flux"))
+    return {
+        "status": "error",
+        "detail": "All configured image providers failed",
+    }
 
 
 @server.tool()
@@ -682,7 +680,7 @@ def nvidia_generate_image(prompt: str, width: int = 1024, height: int = 1024, mo
 
 @server.tool()
 def stitch_generate_image(prompt: str, width: int = 1200, height: int = 1200) -> str:
-    """Generate an image using Google Stitch (replaces Pollinations).
+    """Generate an image using Google Stitch.
     
     Requires STITCH_API_KEY and STITCH_PROJECT_ID in .env.
     Stitch is a UI design generator — creates app/website screen designs
@@ -739,54 +737,13 @@ def stitch_list_projects() -> str:
 
 
 @server.tool()
-def generate_image(prompt: str, width: int = 1200, height: int = 1200, model: str = "flux") -> str:
-    """Generate an image directly from a text prompt using Pollinations.ai (free fallback).
-
-    Prefer generate_social_graphic() — it uses Gemini 3.1 Flash Image first
-    (on-brand, higher quality) and only falls back to Stitch/Pollinations.
-
-    Args:
-        prompt: Detailed description of the image to generate.
-        width: Image width (default 1200).
-        height: Image height (default 1200 for square).
-        model: Model to use — 'flux' (default, best quality) or 'turbo'.
-    """
-    encoded = quote(prompt)
-    url = f"{POLLINATIONS_BASE}/{encoded}?width={width}&height={height}&model={model}&nologo=true&seed={int(time.time())}"
-
-    try:
-        r = httpx.get(url, timeout=60, follow_redirects=True)
-        r.raise_for_status()
-
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"social_{ts}.jpg"
-        out_path = _save_image(r.content, filename)
-
-        result = {
-            "status": "generated",
-            "output_path": str(out_path),
-            "size_bytes": len(r.content),
-            "width": width,
-            "height": height,
-            "model": model,
-            "provider": "pollinations",
-        }
-        _save_to_db("pollinations", "custom", prompt, str(out_path), prompt)
-        return json.dumps(result, indent=2)
-    except httpx.HTTPStatusError as e:
-        return json.dumps({"status": "error", "detail": f"API error: {e.response.status_code} - {e.response.text}"})
-    except Exception as e:
-        return json.dumps({"status": "error", "detail": str(e)})
-
-
-@server.tool()
 def generate_social_graphic(post_content: str, campaign_id: str = "", width: int = 1200, height: int = 1200) -> str:
     """Generate a social media graphic tailored to a post and campaign.
 
     The image prompt is authored from the post's core message (Gemini text),
     so the visual matches the post's intent — not a generic brand template.
     Primary render: NVIDIA NIM (Stable Diffusion → FLUX.1-dev, free tier).
-    Falls back to Gemini 3.1 Flash Image, then Stitch, then Pollinations.
+    Falls back to Gemini 3.1 Flash Image, then Stitch.
 
     Args:
         post_content: The LinkedIn post text (used for auto-detecting campaign + context).
@@ -804,17 +761,16 @@ def generate_social_graphic(post_content: str, campaign_id: str = "", width: int
 
 
 @server.tool()
-def generate_carousel_images(prompts: list[str], model: str = "flux") -> str:
+def generate_carousel_images(prompts: list[str]) -> str:
     """Generate multiple images for a LinkedIn carousel post.
 
     Each prompt produces one image slide. Use with content_server's
     generate_carousel_script() to get the prompts, then feed them here.
-    Renders through NVIDIA (Stable Diffusion → FLUX.1-dev) and falls back
-    to Pollinations per slide.
+    Renders each slide through NVIDIA (Stable Diffusion → FLUX.1-dev),
+    then Gemini, then Stitch.
 
     Args:
         prompts: List of image prompts, one per carousel slide.
-        model: Pollinations fallback model — 'flux' (default) or 'turbo'.
     """
     slides = []
     for i, prompt in enumerate(prompts):
@@ -835,17 +791,15 @@ def generate_carousel_images(prompts: list[str], model: str = "flux") -> str:
                 })
                 continue
 
-            encoded = quote(prompt)
-            url = f"{POLLINATIONS_BASE}/{encoded}?width=1080&height=1080&model={model}&nologo=true&seed={int(time.time())}"
-            r = httpx.get(url, timeout=60, follow_redirects=True)
-            r.raise_for_status()
-
-            out_path = _save_image(r.content, f"carousel_{ts}_slide{i+1}.jpg")
+            result = render_image(prompt, 1080, 1080, campaign_id="carousel")
+            if result.get("status") != "generated":
+                slides.append({"slide": i + 1, "error": result.get("detail", "Image generation failed")})
+                continue
             slides.append({
                 "slide": i + 1,
-                "output_path": str(out_path),
-                "size_bytes": len(r.content),
-                "provider": "pollinations",
+                "output_path": result["output_path"],
+                "size_bytes": result["size_bytes"],
+                "provider": result["provider"],
             })
         except Exception as e:
             slides.append({"slide": i + 1, "error": str(e)})
