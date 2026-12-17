@@ -1,3 +1,4 @@
+
 """
 Telegram Bot for Online Everywhere LinkedIn Agent.
 Full scheduling: auto-generate + post content on cron schedule.
@@ -586,6 +587,21 @@ def main():
     TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not TOKEN:
         logger.error("TELEGRAM_BOT_TOKEN not set. Set it in .env")
+        if os.getenv("K_SERVICE"):
+            # Cloud Run requires the container to listen on $PORT even when
+            # misconfigured; exiting here surfaces only as a port timeout.
+            # Serve a degraded health endpoint so the real cause is visible.
+            from fastapi import FastAPI
+            import uvicorn
+
+            api = FastAPI(title="OLE LinkedIn Coordinator")
+
+            @api.get("/health")
+            async def health():
+                return {"status": "degraded", "error": "TELEGRAM_BOT_TOKEN not set"}
+
+            uvicorn.run(api, host="0.0.0.0", port=int(os.getenv("PORT", "8080")), log_level="info")
+            return
         sys.exit(1)
 
     from telegram import Update
@@ -2296,32 +2312,58 @@ For example:
 
     logger.info("Bot initialized, starting web server...")
 
-    # Determine mode: webhook (Cloud Run) or polling (local)
-    WEBHOOK_URL = os.getenv("WEBHOOK_URL", "")
+    # Determine mode: webhook (Cloud Run) or polling (local).
+    # Cloud Run sets K_SERVICE; a service deployed without WEBHOOK_URL must
+    # still listen on $PORT, otherwise it falls into polling mode and Cloud
+    # Run kills the revision with a port-start timeout (ole-linkedin).
+    WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
     PORT = int(os.getenv("PORT", "8080"))
+    IS_CLOUD_RUN = bool(os.getenv("K_SERVICE"))
 
-    if WEBHOOK_URL:
+    if WEBHOOK_URL or IS_CLOUD_RUN:
         # ── Webhook mode (Cloud Run) ────────────────────────────────
         from fastapi import FastAPI, Request
         import uvicorn
 
         api = FastAPI(title="OLE LinkedIn Coordinator")
 
+        bot_state = {"started": False, "error": None}
+
         @api.on_event("startup")
         async def startup():
-            await app.initialize()
-            await app.start()
-            hook = f"{WEBHOOK_URL}/webhook"
-            await app.bot.set_webhook(url=hook)
-            logger.info(f"Webhook set: {hook}")
+            # Never let bot/webhook setup kill the HTTP listener: Cloud Run
+            # would report only a port timeout and hide the real error.
+            try:
+                await app.initialize()
+                await app.start()
+                bot_state["started"] = True
+                if WEBHOOK_URL:
+                    hook = f"{WEBHOOK_URL}/webhook"
+                    await app.bot.set_webhook(url=hook)
+                    logger.info(f"Webhook set: {hook}")
+                else:
+                    logger.warning(
+                        "WEBHOOK_URL not set on Cloud Run: listening on "
+                        f"port {PORT} without registering a Telegram webhook"
+                    )
+            except Exception as e:
+                bot_state["error"] = str(e)
+                logger.exception(f"Bot startup failed, HTTP server staying up: {e}")
 
         @api.on_event("shutdown")
         async def shutdown():
-            await app.stop()
+            try:
+                if bot_state["started"]:
+                    await app.stop()
+            except Exception as e:
+                logger.warning(f"Bot shutdown failed: {e}")
             scheduler.shutdown(wait=False)
 
         @api.post("/webhook")
         async def webhook(request: Request):
+            if not bot_state["started"]:
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"error": "bot not started"}, status_code=503)
             data = await request.json()
             update = Update.de_json(data, app.bot)
             await app.process_update(update)
@@ -2330,7 +2372,13 @@ For example:
         @api.get("/health")
         async def health():
             sched = "running" if scheduler.running else "stopped"
-            return {"status": "ok", "scheduler": sched}
+            return {
+                "status": "ok" if bot_state["started"] else "degraded",
+                "scheduler": sched,
+                "bot_started": bot_state["started"],
+                "webhook_configured": bool(WEBHOOK_URL),
+                "error": bot_state["error"],
+            }
 
         @api.post("/scheduler")
         async def scheduler_endpoint(request: Request):
