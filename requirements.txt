@@ -23,7 +23,7 @@ python-telegram-bot>=21.0.0
 reportlab>=4.0.0
 
 # Research
-pytrends>=4.9.0
+pytrends>=4.9.2
 pandas>=2.0.0
 
 # Scheduler
